@@ -1,10 +1,4 @@
-# Release pipeline – runs only for pushes to main. See docs/ci-cd.md.
-#
-#  checks ──┬─ server   → Docker image ghcr.io/<owner>/pdfsync-server (:latest, :<version>, :sha-…)
-#           ├─ android  → signed release APK
-#           ├─ linux    → x64 bundle (.tar.gz)
-#           └─ windows  → x64 bundle (.zip)
-#                          └─ release → GitHub Release v<pubspec version>-build.<run number> with all three
+# Release only the components changed by a push to main. See docs/ci-cd.md.
 name: Release
 
 on:
@@ -24,21 +18,61 @@ env:
   FLUTTER_VERSION: "3.50.0"
 
 jobs:
-  checks:
-    name: Tests and analysis
+  changes:
+    name: Detect changed components
     runs-on: ubuntu-latest
     outputs:
+      client: ${{ steps.changes.outputs.client }}
+      server: ${{ steps.changes.outputs.server }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      server_tag: ${{ steps.version.outputs.server_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Version from pubspec
+      - name: Compare the complete push
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          client=false
+          server=false
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            # A newly created main branch has no previous commit.
+            client=true
+            server=true
+          else
+            # Include deleted/renamed files and every commit in a merged PR.
+            git diff --name-only --no-renames -z "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                client/*) client=true ;;
+                server/*) server=true ;;
+                .github/workflows/release.yml) client=true; server=true ;;
+              esac
+            done < "$RUNNER_TEMP/changed-files"
+          fi
+          echo "client=$client" >> "$GITHUB_OUTPUT"
+          echo "server=$server" >> "$GITHUB_OUTPUT"
+
+      - name: Release tags
         id: version
         run: |
           v=$(grep -E '^version:' client/pubspec.yaml | sed -E 's/version:[[:space:]]*([0-9.]+).*/\1/')
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tag=v$v-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "server_tag=server-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  server-checks:
+    name: Server tests
+    needs: changes
+    if: needs.changes.outputs.server == 'true' || needs.changes.outputs.client == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
@@ -50,8 +84,21 @@ jobs:
         run: |
           go vet ./...
           go test ./...
-          # The client's sync integration test talks to a real server.
-          go build -o "$RUNNER_TEMP/pdfsync-server" .
+
+  client-checks:
+    name: Client analysis and tests
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Build integration test server
+        working-directory: server
+        run: go build -o "$RUNNER_TEMP/pdfsync-server" .
 
       - uses: subosito/flutter-action@v2
         with:
@@ -70,7 +117,8 @@ jobs:
 
   server:
     name: Server image
-    needs: checks
+    needs: [changes, server-checks]
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -94,7 +142,8 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/pdfsync-server
           tags: |
             type=raw,value=latest
-            type=raw,value=${{ needs.checks.outputs.version }}
+            type=raw,value=${{ needs.changes.outputs.server_tag }}
+            type=raw,value=${{ needs.changes.outputs.version }}
             type=sha
       - uses: docker/build-push-action@v6
         with:
@@ -108,7 +157,8 @@ jobs:
 
   android:
     name: Android APK
-    needs: checks
+    needs: [changes, client-checks]
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -145,7 +195,7 @@ jobs:
         run: |
           flutter build apk --release --build-number=${{ github.run_number }}
           mkdir -p ../dist
-          cp build/app/outputs/flutter-apk/app-release.apk "../dist/pdfsync-${{ needs.checks.outputs.tag }}-android.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "../dist/pdfsync-${{ needs.changes.outputs.tag }}-android.apk"
 
       - name: Remove signing files
         if: always()
@@ -159,7 +209,8 @@ jobs:
 
   linux:
     name: Linux bundle
-    needs: checks
+    needs: [changes, client-checks]
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -177,7 +228,7 @@ jobs:
         run: |
           flutter build linux --release --build-number=${{ github.run_number }}
           mkdir -p ../dist
-          tar -C build/linux/x64/release/bundle -czf "../dist/pdfsync-${{ needs.checks.outputs.tag }}-linux-x64.tar.gz" .
+          tar -C build/linux/x64/release/bundle -czf "../dist/pdfsync-${{ needs.changes.outputs.tag }}-linux-x64.tar.gz" .
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -186,7 +237,8 @@ jobs:
 
   windows:
     name: Windows bundle
-    needs: checks
+    needs: [changes, client-checks]
+    if: needs.changes.outputs.client == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -201,7 +253,7 @@ jobs:
         run: |
           flutter build windows --release --build-number=${{ github.run_number }}
           New-Item -ItemType Directory -Force -Path ../dist | Out-Null
-          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../dist/pdfsync-${{ needs.checks.outputs.tag }}-windows-x64.zip"
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../dist/pdfsync-${{ needs.changes.outputs.tag }}-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -210,7 +262,8 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [checks, server, android, linux, windows]
+    needs: [changes, android, linux, windows]
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -225,16 +278,14 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.checks.outputs.tag }}
-          IMAGE: ghcr.io/${{ github.repository_owner }}/pdfsync-server
+          TAG: ${{ needs.changes.outputs.tag }}
         run: |
           ls -l dist
           notes="Built from ${GITHUB_SHA::7} on main.
 
           - Android: signed release APK
           - Linux x64: extract and run \`./pdfsync\`
-          - Windows x64: extract and run \`pdfsync.exe\`
-          - Server: \`docker pull $IMAGE:${{ needs.checks.outputs.version }}\` (also \`:latest\`)"
+          - Windows x64: extract and run \`pdfsync.exe\`"
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \

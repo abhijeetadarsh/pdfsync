@@ -1,20 +1,36 @@
 # CI/CD
 
-`.github/workflows/release.yml` runs on **every push to `main`** and only there.
-Pull requests and other branches do not trigger it.
+`.github/workflows/release.yml` runs on pushes to `main`. Pull requests and other
+branches do not publish releases. It compares the push's previous commit with the
+new commit, covering every commit in a merge (including renames and deletions).
 
-| Job | What it does |
+| Changed paths | Published output |
 |---|---|
-| `checks` | `go vet` and `go test` for the server; `flutter analyze` and `flutter test` for the client (the sync integration test runs against a freshly built server). Every other job waits for it. |
-| `server` | Builds `server/Dockerfile` for linux/amd64 and arm64 and pushes `ghcr.io/<owner>/pdfsync-server` with the tags `latest`, `<pubspec version>` and `sha-<commit>`. |
-| `android` | Builds a release APK signed with the release key from repo secrets. |
-| `linux` | `flutter build linux` and packs the bundle as `.tar.gz`. |
-| `windows` | `flutter build windows` and packs the bundle as `.zip`. |
-| `release` | Creates the GitHub Release `v<version>-build.<run number>` with the APK, Linux and Windows files. |
+| `client/**` only | Signed Android APK, Linux bundle and Windows bundle in a GitHub Release. |
+| `server/**` only | Server container image in GitHub Packages (GHCR). |
+| Both | Both the client release and server package. |
+| `.github/workflows/release.yml` | Both, to validate changes to the release pipeline. |
+| Other paths, such as documentation | No release. |
 
-The version comes from `client/pubspec.yaml` (`version: 1.0.0+1`; the build
-number is replaced by the workflow run number). Bump the version there for a new
-release line.
+Server publishing waits for `go vet` and `go test`. Client builds wait for
+`flutter analyze` and `flutter test`, including sync integration tests against a
+freshly built server. Server tests also run when the client changes. Publishing
+the server and client is independent: a client build or signing failure does not
+block a tested server image, and a server publishing failure does not block the
+client release.
+
+Client releases use `v<pubspec version>-build.<run number>`. The client version
+comes from `client/pubspec.yaml` (`version: 1.0.0+1`; the build number is replaced
+by the workflow run number). Bump that version for a new client release line.
+
+Server images are built for linux/amd64 and linux/arm64 and pushed to
+`ghcr.io/<owner>/pdfsync-server` with `latest`, `server-build.<run number>` and
+`sha-<commit>` tags. Every server release gets its own build tag without requiring
+a client version bump. The existing `<pubspec version>` image tag is also updated
+for compatibility; it is a moving alias, like `latest`. Use a specific server build
+tag to pin a release. Server-only changes do not create an
+empty client GitHub Release. Merging this workflow change publishes both components,
+including the current server code.
 
 ## Running the server image
 The image is private (it belongs to a private repo). On the host:
@@ -32,7 +48,8 @@ The CI only publishes the image; deploying it to a host is manual for now.
 `.github/workflows/web.yml` analyzes and tests the client (including sync
 integration tests against a freshly built Go server), builds the release web
 bundle, and uploads a `github-pages` artifact. It runs on pull requests targeting
-`main`, pushes to `main`, and manual dispatch. Only `main` can deploy; pull
+`main`, pushes to `main` that change `client/**` or the web workflow, and manual
+dispatch. Only `main` can deploy; pull
 requests validate the build without publishing. Web deployment runs independently
 of the native release jobs and needs no Android signing secrets.
 
