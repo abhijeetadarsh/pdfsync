@@ -4,6 +4,12 @@
 branches do not publish releases. It compares the push's previous commit with the
 new commit, covering every commit in a merge (including renames and deletions).
 
+Include `[skip]` in the final commit message pushed to `main` to skip both the
+client release and server package, regardless of changed paths. For a PR, put it
+in the squash or merge commit message, for example `Update notes [skip]`.
+The release workflow skips its detection job and all dependent jobs. This marker
+does not skip the separate Web workflow's checks or Pages deployment.
+
 | Changed paths | Published output |
 |---|---|
 | `client/**` only | Signed Android APK, Linux bundle and Windows bundle in a GitHub Release. |

@@ -20,6 +20,7 @@ env:
 jobs:
   changes:
     name: Detect changed components
+    if: ${{ !contains(github.event.head_commit.message, '[skip]') }}
     runs-on: ubuntu-latest
     outputs:
       client: ${{ steps.changes.outputs.client }}
