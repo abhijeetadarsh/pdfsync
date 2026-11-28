@@ -52,6 +52,8 @@ class _ReaderPageState extends State<ReaderPage> {
   final _input = InputPolicy();
   PdfDocument? _document;
   final _controller = PdfViewerController();
+  final _viewerFocus = FocusNode(debugLabel: 'PDF viewer');
+  bool _noteDialogOpen = false;
   bool _positioned = false; // initial page placed (see onViewerReady)
 
   // Immersive reading: a single tap with the hand tool hides the app bar,
@@ -357,6 +359,7 @@ class _ReaderPageState extends State<ReaderPage> {
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_onGlobalPointer);
     _input.dispose();
     _controller.removeListener(_onControllerChanged);
+    _viewerFocus.dispose();
     _zoomPct.dispose();
     _page.dispose();
     if (!_chrome) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -376,26 +379,42 @@ class _ReaderPageState extends State<ReaderPage> {
 
   Future<void> _noteDialog(
       {Ann? existing, Offset? pos, required int page}) async {
+    if (!mounted || _noteDialogOpen) return;
+    // The overlay opens on pointer-down. pdfrx requests focus again when that
+    // same tap finishes, after the text field's autofocus has already run.
+    // Block it synchronously, and keep it blocked across viewer rebuilds.
+    _viewerFocus.canRequestFocus = false;
+    setState(() => _noteDialogOpen = true);
     final ctl = TextEditingController(text: existing?.text ?? '');
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'New note' : 'Note'),
-        content: TextField(
-            controller: ctl, autofocus: true, maxLines: 6, minLines: 3),
-        actions: [
-          if (existing != null)
+    String? result;
+    try {
+      result = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(existing == null ? 'New note' : 'Note'),
+          content: TextField(
+              controller: ctl, autofocus: true, maxLines: 6, minLines: 3),
+          actions: [
+            if (existing != null)
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, '\u0000delete'),
+                  child: const Text('Delete')),
             TextButton(
-                onPressed: () => Navigator.pop(ctx, '\u0000delete'),
-                child: const Text('Delete')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctl.text),
-              child: const Text('Save')),
-        ],
-      ),
-    );
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, ctl.text),
+                child: const Text('Save')),
+          ],
+        ),
+      );
+    } finally {
+      if (mounted) {
+        _viewerFocus.canRequestFocus = true;
+        setState(() => _noteDialogOpen = false);
+      }
+    }
+    if (!mounted) return;
     if (result == null) return;
     if (result == '\u0000delete') {
       await _remove(existing!);
@@ -522,6 +541,10 @@ class _ReaderPageState extends State<ReaderPage> {
                 sourceName: widget.doc.data['sha256'] as String,
                 controller: _controller,
                 params: PdfViewerParams(
+                  keyHandlerParams: PdfViewerKeyHandlerParams(
+                    focusNode: _viewerFocus,
+                    canRequestFocus: !_noteDialogOpen,
+                  ),
                   // Single tap with the hand tool toggles the bars (touch
                   // only; on desktop they stay). Double tap keeps pdfrx's zoom.
                   onGeneralTap: (context, controller, details) {
