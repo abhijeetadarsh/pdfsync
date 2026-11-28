@@ -11,6 +11,7 @@ import '../sync/record.dart';
 import '../sync/sync_engine.dart';
 import '../undo.dart';
 import 'annotation_layer.dart';
+import 'annotation_style_controls.dart';
 import 'annotations_panel.dart';
 import 'app_theme.dart';
 import 'input_policy.dart';
@@ -29,19 +30,18 @@ class ReaderPage extends StatefulWidget {
 }
 
 class _ReaderPageState extends State<ReaderPage> {
-  static const palette = [
-    AppTheme.yellow,
-    AppTheme.green,
-    AppTheme.blue,
-    AppTheme.pink,
-    AppTheme.lavender,
-  ];
+  Iterable<Color> get palette => [
+        ...annotationPalette.values,
+        if (_customColor != null) _customColor!,
+      ];
+  Color? _customColor;
+  double _inkWidth = .003;
 
   Uint8List? _bytes;
   double _progress = 0;
   Object? _error;
   Tool _tool = Tool.pan;
-  Color _color = palette.first;
+  Color _color = annotationPalette.values.first;
   final _anns = ValueNotifier<Map<int, List<Ann>>>({});
   StreamSubscription? _sub;
   Timer? _pageSave;
@@ -225,6 +225,23 @@ class _ReaderPageState extends State<ReaderPage> {
 
   void _setTool(Tool t) => setState(() => _tool = t);
 
+  void _setColor(Color color) {
+    setState(() => _color = color);
+    unawaited(widget.engine.store.setMeta('annotationColor', color.toARGB32()));
+  }
+
+  void _setCustomColor(Color color) {
+    setState(() => _customColor = color);
+    unawaited(
+        widget.engine.store.setMeta('annotationCustomColor', color.toARGB32()));
+    _setColor(color);
+  }
+
+  void _setInkWidth(double width) {
+    setState(() => _inkWidth = width);
+    unawaited(widget.engine.store.setMeta('annotationInkWidth', width));
+  }
+
   Future<void> _fitWidth() => _applyZoom(_ZoomPreset.all.first);
 
   /// Right-click menu on an annotation: recolour, edit (notes), delete.
@@ -253,6 +270,8 @@ class _ReaderPageState extends State<ReaderPage> {
             ]),
           ),
         ),
+        const PopupMenuItem(
+            value: 'customColor', child: Text('Custom colour…')),
         if (a.type == 'note')
           const PopupMenuItem(value: 'edit', child: Text('Edit note…')),
         const PopupMenuItem(value: 'delete', child: Text('Delete')),
@@ -260,6 +279,12 @@ class _ReaderPageState extends State<ReaderPage> {
     );
     if (!mounted || choice == null) return;
     switch (choice) {
+      case 'customColor':
+        final color =
+            await showCustomAnnotationColor(context, _customColor ?? a.color);
+        if (!mounted || color == null) return;
+        _setCustomColor(color);
+        await _update(a, {...a.d, 'color': color.toARGB32()});
       case 'edit':
         await _noteDialog(existing: a, page: a.page);
       case 'delete':
@@ -341,6 +366,17 @@ class _ReaderPageState extends State<ReaderPage> {
           .put('readstate', _docId, {'page': _initialPage ?? 1}, docId: _docId);
       _mode = ReadingMode.byName(
           await widget.engine.store.getMeta<String>('readingMode'));
+      final savedColor =
+          await widget.engine.store.getMeta<int>('annotationColor');
+      final customColor =
+          await widget.engine.store.getMeta<int>('annotationCustomColor');
+      final width =
+          await widget.engine.store.getMeta<num>('annotationInkWidth');
+      if (savedColor != null) _color = Color(savedColor);
+      if (customColor != null) _customColor = Color(customColor);
+      if (width != null && penWidths.containsValue(width.toDouble())) {
+        _inkWidth = width.toDouble();
+      }
       final bytes = await widget.engine.loadPdf(
           widget.doc.data['sha256'] as String,
           onProgress: (p) => mounted ? setState(() => _progress = p) : null);
@@ -638,6 +674,7 @@ class _ReaderPageState extends State<ReaderPage> {
                       annotations: _anns,
                       tool: _tool,
                       color: _color,
+                      inkWidth: _inkWidth,
                       policy: _input,
                       onCreate: _create,
                       onDelete: _remove,
@@ -911,48 +948,27 @@ class _ReaderPageState extends State<ReaderPage> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: LayoutBuilder(builder: (context, c) {
-          // 5 tools (48 each) + 5 swatches (34 each) need ~420 dp. On narrower
-          // screens (phones in portrait) the colours collapse into one button.
+          // Compact screens keep all colours in one menu, beside pen thickness.
           final wide = c.maxWidth >= 600;
           return SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: SizedBox(
-                  width: c.maxWidth < 300 ? 300 : c.maxWidth,
+                  width: c.maxWidth < (_tool == Tool.ink ? 336 : 288)
+                      ? (_tool == Tool.ink ? 336 : 288)
+                      : c.maxWidth,
                   child: Row(children: [
                     ...tools,
                     const Spacer(),
-                    if (wide)
-                      for (final col in palette)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 3),
-                          child: InkResponse(
-                            onTap: () => setState(() => _color = col),
-                            radius: 20,
-                            child: Semantics(
-                                label:
-                                    'Annotation color ${palette.indexOf(col) + 1}',
-                                button: true,
-                                selected: _color == col,
-                                child: SizedBox(
-                                    width: 42,
-                                    height: 48,
-                                    child: Center(child: _swatch(col)))),
-                          ),
-                        )
-                    else
-                      PopupMenuButton<Color>(
-                        tooltip: 'Colour',
-                        onSelected: (col) => setState(() => _color = col),
-                        itemBuilder: (_) => [
-                          for (final col in palette)
-                            PopupMenuItem(
-                                value: col,
-                                child: Center(child: _swatch(col, size: 32))),
-                        ],
-                        child: Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: _swatch(_color)),
-                      ),
+                    AnnotationStyleControls(
+                      color: _color,
+                      customColor: _customColor,
+                      onColorChanged: _setColor,
+                      onCustomColorChanged: _setCustomColor,
+                      width: _inkWidth,
+                      onWidthChanged: _setInkWidth,
+                      showWidth: _tool == Tool.ink,
+                      compact: !wide,
+                    ),
                   ])));
         }),
       ),
