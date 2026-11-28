@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:ui';
 
+import 'ink_stroke.dart';
 import 'sync/record.dart';
 
 /// Annotation geometry is stored in *normalized page coordinates*
@@ -9,7 +10,8 @@ import 'sync/record.dart';
 ///
 /// data schemas:
 ///   highlight: {page, type:'highlight', color, rects:[[x,y,w,h], ...]}
-///   ink:       {page, type:'ink', color, width, points:[x0,y0,x1,y1,...]}
+///   ink:       {page, type:'ink', color, width, points:[x0,y0,x1,y1,...],
+///               smoothing?:'freehand-v1', pageAspect?:height/width}
 ///   note:      {page, type:'note', color, pos:[x,y], text}
 enum Tool { pan, highlight, ink, note, eraser }
 
@@ -30,7 +32,9 @@ class Ann {
       .toList();
 
   late final List<Offset> points = () {
-    final p = ((d['points'] as List?) ?? const []).map((v) => (v as num).toDouble()).toList();
+    final p = ((d['points'] as List?) ?? const [])
+        .map((v) => (v as num).toDouble())
+        .toList();
     return [for (var i = 0; i + 1 < p.length; i += 2) Offset(p[i], p[i + 1])];
   }();
 
@@ -40,6 +44,15 @@ class Ann {
     return Offset(p[0], p[1]);
   }();
 
+  bool get isSmoothInk => d['smoothing'] == smoothInkVersion;
+  double get pageAspect {
+    final value = (d['pageAspect'] as num?)?.toDouble() ?? 1;
+    return value.isFinite && value > 0 ? value : 1;
+  }
+
+  late final InkGeometry inkGeometry =
+      InkGeometry(points, width: width, pageAspect: pageAspect);
+
   String get text => (d['text'] as String?) ?? '';
 
   /// Hit test (used by the eraser and note taps). [p] is normalized; the test
@@ -47,12 +60,17 @@ class Ann {
   /// both directions – normalized units would make it huge vertically on tall
   /// pages (a 0.015 tolerance on a 15000 px high page is 225 px).
   bool hit(Offset p, Size pageSize, {double tolPx = 12}) {
-    Offset px(Offset o) => Offset(o.dx * pageSize.width, o.dy * pageSize.height);
+    Offset px(Offset o) =>
+        Offset(o.dx * pageSize.width, o.dy * pageSize.height);
     final pp = px(p);
     switch (type) {
       case 'highlight':
-        return rects.any((r) => Rect.fromPoints(px(r.topLeft), px(r.bottomRight)).inflate(tolPx).contains(pp));
+        return rects.any((r) =>
+            Rect.fromPoints(px(r.topLeft), px(r.bottomRight))
+                .inflate(tolPx)
+                .contains(pp));
       case 'ink':
+        if (isSmoothInk) return inkGeometry.hit(p, pageSize, tolPx);
         final pts = points.map(px).toList();
         final reach = tolPx + width * pageSize.width / 2;
         for (var i = 0; i + 1 < pts.length; i++) {
@@ -74,31 +92,15 @@ double _distToSegment(Offset p, Offset a, Offset b) {
   return (p - (a + ab * t)).distance;
 }
 
-/// Ramer–Douglas–Peucker: a 300-point finger stroke typically compresses to
-/// 20–40 points with no visible change – that's ~10x less data to store and sync.
-List<Offset> simplify(List<Offset> pts, {double epsilon = 0.0008}) {
-  if (pts.length < 3) return pts;
-  var maxD = 0.0;
-  var idx = 0;
-  for (var i = 1; i < pts.length - 1; i++) {
-    final d = _distToSegment(pts[i], pts.first, pts.last);
-    if (d > maxD) {
-      maxD = d;
-      idx = i;
-    }
-  }
-  if (maxD <= epsilon) return [pts.first, pts.last];
-  final left = simplify(pts.sublist(0, idx + 1), epsilon: epsilon);
-  final right = simplify(pts.sublist(idx), epsilon: epsilon);
-  return [...left.sublist(0, left.length - 1), ...right];
-}
-
 /// 4 decimals ≈ 0.06 px on an A4 page at 150 dpi – plenty, and keeps JSON small.
 double q(double v) => (v * 10000).roundToDouble() / 10000;
 
-List<double> flatten(List<Offset> pts) => [for (final p in pts) ...[q(p.dx), q(p.dy)]];
+List<double> flatten(List<Offset> pts) => [
+      for (final p in pts) ...[q(p.dx), q(p.dy)]
+    ];
 
 String newId() {
   final r = Random.secure();
-  return List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  return List.generate(
+      16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
 }

@@ -50,6 +50,27 @@ every later finger was ignored as a palm.
   width. pdfrx already handles Ctrl/⌘+= and -, arrows, PgUp/PgDn, Space,
   Home/End.
 
+## Annotation appearance
+
+- The reader offers yellow, blue, green and red presets and one custom-colour
+  slot. Edit the custom slot with a six-digit RGB hex value or RGB sliders.
+  Replacing it does not recolour previously saved annotations. Right-click
+  recolouring supports the same presets and custom picker.
+- With Pen selected, **Pen thickness** offers Fine, Medium, Thick and Broad.
+  Width is relative to page width, so zoom and other devices preserve it.
+  Colour, custom colour and thickness choices are remembered on this device.
+- New ink uses the Dart `perfect_freehand` port of the algorithm referenced by
+  [Excalidraw's freehand renderer](https://github.com/excalidraw/excalidraw/blob/f4e5226a3d84d51758e5967c23674f3671c11ea5/packages/element/src/shape.ts#L1279).
+  Smoothing and streamline are both 0.5; thinning is zero and simulated pressure
+  is disabled. Pressure-sensitive drawing is deferred.
+- Input coordinates, width, page aspect and a `freehand-v1` rendering marker
+  sync with each stroke. Live ink, saved ink and the annotation preview share
+  the same curved outline. Erasing and right-click hit tests use that outline.
+  Existing ink without the marker retains its original polyline rendering.
+- Geometry is computed in page units and cached between pointer updates;
+  saving retains the input samples instead of simplifying away curve detail.
+  Single taps create round dots, and the release position is retained.
+
 ## Testing notes
 - Desktop: `xdotool` (`mousedown 2` = middle, `click 3` = right, `click 4/5` =
   wheel, `keydown ctrl`) plus `maim -i <win>` screenshots, against a separate

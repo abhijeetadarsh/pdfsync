@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../annotations.dart';
+import '../ink_stroke.dart';
 
 /// Shared live annotation browser: a sheet on phone, a side panel on tablet.
 class AnnotationsPanel extends StatefulWidget {
@@ -236,6 +237,22 @@ class _InkPreview extends CustomPainter {
   final Ann annotation;
   @override
   void paint(Canvas canvas, Size size) {
+    if (annotation.isSmoothInk) {
+      final path = scalePath(
+          annotation.inkGeometry.path, 1000, 1000 * annotation.pageAspect);
+      final bounds = path.getBounds();
+      if (bounds.isEmpty) return;
+      final scale = ((size.width - 16) / bounds.width)
+          .clamp(0.0, (size.height - 16) / bounds.height);
+      canvas.save();
+      canvas.translate((size.width - bounds.width * scale) / 2,
+          (size.height - bounds.height * scale) / 2);
+      canvas.scale(scale);
+      canvas.translate(-bounds.left, -bounds.top);
+      canvas.drawPath(path, Paint()..color = annotation.color);
+      canvas.restore();
+      return;
+    }
     final points = annotation.points;
     if (points.isEmpty) return;
     var bounds = points.first & Size.zero;

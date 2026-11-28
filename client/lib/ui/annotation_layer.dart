@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../annotations.dart';
+import '../ink_stroke.dart';
 import 'input_policy.dart';
 
 /// Overlay drawn on top of one PDF page. Renders that page's annotations and,
@@ -14,6 +15,7 @@ class AnnotationLayer extends StatefulWidget {
     required this.annotations,
     required this.tool,
     required this.color,
+    this.inkWidth = .003,
     required this.policy,
     required this.onCreate,
     required this.onDelete,
@@ -26,6 +28,7 @@ class AnnotationLayer extends StatefulWidget {
   final ValueNotifier<Map<int, List<Ann>>> annotations;
   final Tool tool;
   final Color color;
+  final double inkWidth;
   final InputPolicy policy;
   final void Function(Map<String, dynamic> data) onCreate;
   final void Function(Ann a) onDelete;
@@ -50,22 +53,25 @@ class _Live extends ChangeNotifier {
   Offset? dragStart;
   Offset? dragEnd;
 
-  // Stroke path in pixels, extended incrementally while drawing.
-  Path? path;
-  Size pathSize = Size.zero;
-  int pathPoints = 0;
+  // Cache the smoothed outline between pointer updates and repaints.
+  InkGeometry? geometry;
+  Size geometrySize = Size.zero;
+  Color color = const Color(0xFF000000);
+  double width = .003;
 
   bool get isEmpty => stroke.isEmpty && dragStart == null;
 
   void clearGesture() {
     stroke = [];
     dragStart = dragEnd = null;
-    path = null;
-    pathPoints = 0;
+    geometry = null;
     notifyListeners();
   }
 
-  void changed() => notifyListeners();
+  void changed() {
+    geometry = null;
+    notifyListeners();
+  }
 }
 
 class _AnnotationLayerState extends State<AnnotationLayer> {
@@ -78,8 +84,9 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
   Tool _gestureTool = Tool.pan;
   final Set<String> _erasedThisGesture = {};
 
-  Offset _norm(Offset local) =>
-      Offset((local.dx / _size.width).clamp(0.0, 1.0), (local.dy / _size.height).clamp(0.0, 1.0));
+  Offset _norm(Offset local) => Offset(
+      q((local.dx / _size.width).clamp(0.0, 1.0)),
+      q((local.dy / _size.height).clamp(0.0, 1.0)));
 
   void _cancelLive() {
     _drawPointer = null;
@@ -87,7 +94,8 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
   }
 
   void _onDown(PointerDownEvent e) {
-    if (e.kind == PointerDeviceKind.mouse && e.buttons == kSecondaryMouseButton) {
+    if (e.kind == PointerDeviceKind.mouse &&
+        e.buttons == kSecondaryMouseButton) {
       final hit = _hit(_norm(e.localPosition));
       if (hit != null) widget.onContextMenu(hit, e.position);
       return;
@@ -97,26 +105,40 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
     if (role != PointerRole.draw) {
       // E.g. a second finger: the stroke in progress becomes a scroll/pinch.
       final d = _drawPointer;
-      if (d != null && widget.policy.roleOf(d) != PointerRole.draw) _cancelLive();
+      if (d != null && widget.policy.roleOf(d) != PointerRole.draw) {
+        _cancelLive();
+      }
       return;
     }
     if (_drawPointer != null) return;
     _drawPointer = e.pointer;
-    _gestureTool = e.kind == PointerDeviceKind.invertedStylus ? Tool.eraser : widget.tool;
+    _gestureTool =
+        e.kind == PointerDeviceKind.invertedStylus ? Tool.eraser : widget.tool;
     _erasedThisGesture.clear();
+    _live.color = widget.color;
+    _live.width = widget.inkWidth;
     _down(_norm(e.localPosition));
   }
 
   void _onMove(PointerMoveEvent e) {
     if (e.pointer != _drawPointer) return;
-    if (widget.policy.roleOf(e.pointer) != PointerRole.draw) return _cancelLive();
+    if (widget.policy.roleOf(e.pointer) != PointerRole.draw) {
+      return _cancelLive();
+    }
     _move(_norm(e.localPosition));
   }
 
   void _onUp(PointerEvent e) {
     if (e.pointer != _drawPointer) return;
     // The reader unregisters the pointer after this (its global route runs last).
-    if (e is PointerCancelEvent || widget.policy.roleOf(e.pointer) != PointerRole.draw) return _cancelLive();
+    if (e is PointerCancelEvent ||
+        widget.policy.roleOf(e.pointer) != PointerRole.draw) {
+      return _cancelLive();
+    }
+    if (_gestureTool == Tool.ink && e is PointerUpEvent) {
+      final end = _norm(e.localPosition);
+      if (_live.stroke.last != end) _live.stroke.add(end);
+    }
     _drawPointer = null;
     _up();
   }
@@ -148,7 +170,10 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
       case Tool.ink:
         // Skip sub-pixel moves: they add points (and work) but nothing visible.
         final last = _live.stroke.last;
-        if ((last.dx - p.dx).abs() * _size.width < 0.5 && (last.dy - p.dy).abs() * _size.height < 0.5) return;
+        if ((last.dx - p.dx).abs() * _size.width < 0.5 &&
+            (last.dy - p.dy).abs() * _size.height < 0.5) {
+          return;
+        }
         _live.stroke.add(p);
         _live.changed();
       case Tool.highlight:
@@ -162,10 +187,17 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
   }
 
   void _up() {
-    final base = {'page': widget.pageNumber, 'color': widget.color.toARGB32()};
+    final base = {'page': widget.pageNumber, 'color': _live.color.toARGB32()};
     final stroke = _live.stroke, start = _live.dragStart, end = _live.dragEnd;
     if (_gestureTool == Tool.ink && stroke.isNotEmpty) {
-      widget.onCreate({...base, 'type': 'ink', 'width': 0.003, 'points': flatten(simplify(stroke))});
+      widget.onCreate({
+        ...base,
+        'type': 'ink',
+        'width': _live.width,
+        'smoothing': smoothInkVersion,
+        'pageAspect': _size.height / _size.width,
+        'points': flatten(stroke)
+      });
     } else if (_gestureTool == Tool.highlight && start != null && end != null) {
       final r = Rect.fromPoints(start, end);
       // Minimum size in page pixels, not normalized units: on a very tall
@@ -231,14 +263,15 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
             if (anns.isNotEmpty)
               Positioned.fill(
                 child: RepaintBoundary(
-                  child: CustomPaint(painter: _AnnPainter(anns), isComplex: anns.length > 3),
+                  child: CustomPaint(
+                      painter: _AnnPainter(anns), isComplex: anns.length > 3),
                 ),
               ),
             // The gesture in progress: repaints on its own, per pointer move.
             Positioned.fill(
               child: RepaintBoundary(
                 child: CustomPaint(
-                  painter: _LivePainter(_live, color: widget.color),
+                  painter: _LivePainter(_live),
                 ),
               ),
             ),
@@ -287,8 +320,8 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
   }
 }
 
-Rect _den(Rect r, Size size) =>
-    Rect.fromLTWH(r.left * size.width, r.top * size.height, r.width * size.width, r.height * size.height);
+Rect _den(Rect r, Size size) => Rect.fromLTWH(r.left * size.width,
+    r.top * size.height, r.width * size.width, r.height * size.height);
 
 Paint _strokePaint(Color c, double width, Size size) => Paint()
   ..color = c
@@ -315,15 +348,22 @@ class _AnnPainter extends CustomPainter {
             canvas.drawRect(_den(r, size), paint);
           }
         case 'ink':
+          if (a.isSmoothInk) {
+            a.inkGeometry.paint(canvas, size, a.color);
+            continue;
+          }
           final pts = a.points;
           if (pts.isEmpty) continue;
           final paint = _strokePaint(a.color, a.width, size);
           if (pts.length == 1) {
-            canvas.drawCircle(Offset(pts.first.dx * size.width, pts.first.dy * size.height), paint.strokeWidth / 2,
+            canvas.drawCircle(
+                Offset(pts.first.dx * size.width, pts.first.dy * size.height),
+                paint.strokeWidth / 2,
                 paint..style = PaintingStyle.fill);
             continue;
           }
-          final path = Path()..moveTo(pts.first.dx * size.width, pts.first.dy * size.height);
+          final path = Path()
+            ..moveTo(pts.first.dx * size.width, pts.first.dy * size.height);
           for (var i = 1; i < pts.length; i++) {
             path.lineTo(pts[i].dx * size.width, pts[i].dy * size.height);
           }
@@ -340,39 +380,27 @@ class _AnnPainter extends CustomPainter {
 
 /// The gesture in progress; repaints itself whenever [_Live] notifies.
 class _LivePainter extends CustomPainter {
-  _LivePainter(this.live, {required this.color}) : super(repaint: live);
+  _LivePainter(this.live) : super(repaint: live);
   final _Live live;
-  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
     final stroke = live.stroke;
     if (stroke.isNotEmpty) {
-      final paint = _strokePaint(color, 0.003, size);
-      if (stroke.length == 1) {
-        canvas.drawCircle(Offset(stroke.first.dx * size.width, stroke.first.dy * size.height), paint.strokeWidth / 2,
-            paint..style = PaintingStyle.fill);
-      } else {
-        // Extend the cached path with the points added since the last frame
-        // instead of rebuilding it (long strokes stay cheap).
-        if (live.path == null || live.pathSize != size) {
-          live.path = Path()..moveTo(stroke.first.dx * size.width, stroke.first.dy * size.height);
-          live.pathSize = size;
-          live.pathPoints = 1;
-        }
-        for (var i = live.pathPoints; i < stroke.length; i++) {
-          live.path!.lineTo(stroke[i].dx * size.width, stroke[i].dy * size.height);
-        }
-        live.pathPoints = stroke.length;
-        canvas.drawPath(live.path!, paint);
+      if (live.geometry == null || live.geometrySize != size) {
+        live.geometry = InkGeometry(stroke,
+            width: live.width, pageAspect: size.height / size.width);
+        live.geometrySize = size;
       }
+      live.geometry!.paint(canvas, size, live.color);
     }
     final start = live.dragStart, end = live.dragEnd;
     if (start != null && end != null) {
-      canvas.drawRect(_den(Rect.fromPoints(start, end), size), Paint()..color = color.withValues(alpha: 0.4));
+      canvas.drawRect(_den(Rect.fromPoints(start, end), size),
+          Paint()..color = live.color.withValues(alpha: 0.4));
     }
   }
 
   @override
-  bool shouldRepaint(_LivePainter old) => old.color != color || !identical(old.live, live);
+  bool shouldRepaint(_LivePainter old) => !identical(old.live, live);
 }

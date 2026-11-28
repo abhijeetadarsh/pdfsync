@@ -28,10 +28,10 @@ colors:
   light-outline: "#81778E"
   light-outline-variant: "#D5CEDF"
   light-tertiary: "#785619"
-  annotation-green: "#A6E3A1"
-  annotation-yellow: "#F9E2AF"
-  annotation-blue: "#74C7EC"
-  annotation-pink: "#F5C2E7"
+  annotation-green: "#2F9E44"
+  annotation-yellow: "#FAB005"
+  annotation-blue: "#1971C2"
+  annotation-red: "#E03131"
 typography:
   headline:
     fontFamily: JetBrainsMono
@@ -141,7 +141,7 @@ Reader chrome slides with ease-out over (220ms), or instantly when disableAnimat
 
 ## Shapes
 
-Shared buttons, fields, dialogs, menus, sheets, floating action and progress geometry are square. Annotation swatches are rectangular; selected swatches receive a thicker primary outline. The current reader input-mode badge still has a small rounded corner (4), and the page-thumb indicator retains rounded edges. These are implementation exceptions, not a new rounded card vocabulary. Bottom sheets retain Material's drag handle.
+Shared buttons, fields, dialogs, menus, sheets, floating action and progress geometry are square. Annotation swatches are rectangular; selected swatches receive a thicker primary outline and a contrasting check mark. The four presets are yellow, blue, green and red, with one editable custom-colour slot. Compact toolbars use a colour menu. Pen thickness offers Fine, Medium, Thick and Broad; thickness, selected colour and the custom slot persist per device. These annotation colours are independent of theme accents. The current reader input-mode badge still has a small rounded corner (4), and the page-thumb indicator retains rounded edges. These are implementation exceptions, not a new rounded card vocabulary. Bottom sheets retain Material's drag handle.
 
 ## Components
 
