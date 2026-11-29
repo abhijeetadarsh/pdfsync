@@ -17,6 +17,17 @@ class BlobCache {
 
   Future<bool> has(String sha) async => await _store.record(sha).exists(await _open());
 
+  Future<String?> getFilePath(String sha) async => null;
+
+  // IndexedDB still stores complete blobs. Native caches stream to disk.
+  Future<void> putStream(String sha, Stream<List<int>> chunks) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in chunks) {
+      bytes.add(chunk);
+    }
+    await put(sha, bytes.takeBytes());
+  }
+
   Future<Uint8List?> get(String sha) async {
     final v = await _store.record(sha).get(await _open());
     return v == null ? null : base64Decode(v);

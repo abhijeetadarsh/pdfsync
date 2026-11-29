@@ -75,17 +75,31 @@ class ApiClient {
     }
   }
 
-  /// Streams the download so the UI can show progress for big PDFs.
-  Future<Uint8List> getBlob(String sha, {void Function(int received, int? total)? onProgress}) async {
+  /// Streams directly into the native disk cache, with backpressure.
+  Stream<List<int>> streamBlob(String sha, {void Function(int received, int? total)? onProgress}) async* {
     final req = http.Request('GET', _u('/api/blobs/$sha'))..headers.addAll(_headers);
     final res = await _http.send(req);
     if (res.statusCode != 200) {
+      await res.stream.drain<void>();
       throw ApiException(res.statusCode, 'download failed');
     }
-    final out = BytesBuilder(copy: false);
+    var received = 0;
     await for (final chunk in res.stream) {
+      received += chunk.length;
+      onProgress?.call(received, res.contentLength);
+      yield chunk;
+    }
+    if (res.contentLength != null &&
+        !res.headers.containsKey('content-encoding') &&
+        received != res.contentLength) {
+      throw ApiException(res.statusCode, 'incomplete download');
+    }
+  }
+
+  Future<Uint8List> getBlob(String sha, {void Function(int received, int? total)? onProgress}) async {
+    final out = BytesBuilder(copy: false);
+    await for (final chunk in streamBlob(sha, onProgress: onProgress)) {
       out.add(chunk);
-      onProgress?.call(out.length, res.contentLength);
     }
     return out.takeBytes();
   }

@@ -18,6 +18,16 @@ import 'package:sembast/sembast_memory.dart';
 class MemBlobCache extends BlobCache {
   final m = <String, Uint8List>{};
   @override
+  Future<String?> getFilePath(String sha) async => null;
+  @override
+  Future<void> putStream(String sha, Stream<List<int>> chunks) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in chunks) {
+      bytes.add(chunk);
+    }
+    await put(sha, bytes.takeBytes());
+  }
+  @override
   Future<bool> has(String sha) async => m.containsKey(sha);
   @override
   Future<Uint8List?> get(String sha) async => m[sha];

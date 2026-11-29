@@ -9,6 +9,7 @@ import 'api_client.dart';
 import 'local_store.dart';
 import 'platform/db_io.dart' if (dart.library.js_interop) 'platform/db_web.dart' as platform;
 import 'record.dart';
+import 'pdf_source.dart';
 import 'thumbnails.dart';
 
 class PdfDownloadException implements Exception {
@@ -40,6 +41,8 @@ class SyncEngine extends ChangeNotifier {
   final ApiClient api;
   final platform.BlobCache blobs;
   late final ThumbnailService thumbnails;
+  final _pdfLoads = <String, Future<void>>{};
+  final _openPdfs = <String, int>{};
 
   SyncStatus status = SyncStatus.idle;
   String? lastError;
@@ -181,32 +184,67 @@ class SyncEngine extends ChangeNotifier {
     if (!await canRemoveCachedPdf(sha)) {
       throw StateError('Waiting for upload. Sync this PDF before removing it from this device.');
     }
+    if ((_openPdfs[sha] ?? 0) > 0) {
+      throw StateError('Close this PDF before removing it from this device.');
+    }
     await blobs.remove(sha);
     if (!_disposed) notifyListeners();
   }
 
-  /// PDF bytes for a document: local cache first, otherwise download once.
-  Future<Uint8List> loadPdf(String sha, {void Function(double)? onProgress}) async {
-    final cached = await blobs.get(sha);
-    if (cached != null) {
-      unawaited(thumbnails.prepare(sha));
-      return cached;
+  /// File-backed on native platforms; bytes only for web/in-memory caches.
+  Future<PdfSource> openPdf(String sha, {void Function(double)? onProgress}) async {
+    _openPdfs.update(sha, (count) => count + 1, ifAbsent: () => 1);
+    void release() {
+      final count = _openPdfs[sha] ?? 0;
+      if (count <= 1) {
+        _openPdfs.remove(sha);
+      } else {
+        _openPdfs[sha] = count - 1;
+      }
     }
-    final Uint8List bytes;
     try {
-      bytes = await api.getBlob(sha, onProgress: (got, total) {
-        if (total != null && total > 0) onProgress?.call(got / total);
-      });
+      await _ensurePdf(sha, onProgress: onProgress);
+      final path = await blobs.getFilePath(sha);
+      if (path != null) return PdfSource(path: path, onRelease: release);
+      final bytes = await blobs.get(sha);
+      if (bytes == null) throw PdfDownloadException();
+      return PdfSource(bytes: bytes, onRelease: release);
     } catch (_) {
+      release();
       throw PdfDownloadException();
     }
-    await blobs.put(sha, bytes);
+  }
+
+  /// Byte access for callers which explicitly need the whole PDF.
+  Future<Uint8List> loadPdf(String sha, {void Function(double)? onProgress}) async {
+    final source = await openPdf(sha, onProgress: onProgress);
+    try {
+      return source.bytes ?? (await blobs.get(sha))!;
+    } finally {
+      source.release();
+    }
+  }
+
+  Future<void> _ensurePdf(String sha, {void Function(double)? onProgress}) =>
+      _pdfLoads.putIfAbsent(sha, () {
+        return _cachePdf(sha, onProgress: onProgress).whenComplete(() {
+          _pdfLoads.remove(sha);
+        });
+      });
+
+  Future<void> _cachePdf(String sha, {void Function(double)? onProgress}) async {
+    if (await blobs.has(sha)) {
+      unawaited(thumbnails.prepare(sha));
+      return;
+    }
+    await blobs.putStream(sha, api.streamBlob(sha, onProgress: (got, total) {
+      if (total != null && total > 0) onProgress?.call(got / total);
+    }));
     await store.setMeta('uploaded:$sha', true); // server has it, obviously
     if (!_disposed) {
       notifyListeners();
       unawaited(thumbnails.prepare(sha));
     }
-    return bytes;
   }
 
   // ---------- realtime ----------
