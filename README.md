@@ -49,6 +49,11 @@ Sign in with the server URL, for example `http://<your-LAN-ip>:8080` from a phon
 
 **Tools:** navigate · highlight (drag a box) · pen · sticky note (tap) · eraser (tap or drag over an annotation) · yellow, blue, green and red presets plus one custom colour slot. The pen has four thicknesses. Colour and thickness preferences are remembered on this device; the last-read page syncs across devices.
 
+Annotations stack in creation order: newer strokes and highlights appear above
+older ones, and erasing or right-clicking targets the topmost matching annotation.
+Recolouring, undo/redo, reopening and sync preserve this order. Existing annotations
+without a creation timestamp use their last modification timestamp as a fallback.
+
 **Input:** on desktop the bars stay visible, the mouse wheel scrolls in every tool, Ctrl+wheel zooms, middle-drag pans, right-click edits or deletes an annotation, and keyboard shortcuts are shown in the tooltips. On touch devices a stylus draws and fingers scroll; without a stylus, one finger draws and two navigate. See [docs/input-model.md](docs/input-model.md).
 
 ## Tests

@@ -13,6 +13,9 @@ import 'sync/record.dart';
 ///   ink:       {page, type:'ink', color, width, points:[x0,y0,x1,y1,...],
 ///               smoothing?:'freehand-v1', pageAspect?:height/width}
 ///   note:      {page, type:'note', color, pos:[x,y], text}
+/// All types may include createdHlc: a stable creation timestamp used to paint
+/// older annotations first and hit-test newer annotations first. Legacy records
+/// fall back to their record HLC, with the annotation ID breaking ties.
 enum Tool { pan, highlight, ink, note, eraser }
 
 class Ann {
