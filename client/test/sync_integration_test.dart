@@ -115,11 +115,11 @@ void main() {
     final ink = {'page': 2, 'type': 'ink', 'color': 0xFF8A2BE2,
       'width': .006, 'smoothing': 'freehand-v1', 'pageAspect': 1.5,
       'points': [0.1, 0.1, 0.2, 0.2, 0.3, 0.15]};
-    await laptop.store.put('annotation', 'ink1', ink, docId: 'doc1');
+    final savedInk = await laptop.store.put('annotation', 'ink1', ink, docId: 'doc1');
     await laptop.syncNow();
     await eventually(() async => await phone.store.get('annotation', 'ink1') != null);
 
-    expect((await phone.store.get('annotation', 'ink1'))!.data, ink);
+    expect((await phone.store.get('annotation', 'ink1'))!.data, savedInk.data);
 
     // --- conflict: both edit h1; the later edit wins on BOTH devices
     await laptop.store.put('annotation', 'h1', {'page': 1, 'type': 'highlight', 'color': 0xFFFF0000, 'rects': [[0.1, 0.1, 0.3, 0.02]]}, docId: 'doc1');

@@ -51,8 +51,25 @@ class LocalStore {
 
   /// Create or update a record from a user action on this device.
   Future<SyncRecord> put(String kind, String id, Map<String, dynamic> data, {String docId = ''}) async {
-    final r = SyncRecord(kind: kind, id: id, docId: docId, hlc: hlc.now(), data: data, dirty: true);
-    await _records.record(r.key).put(_db, r.toDb());
+    final r = await _db.transaction((txn) async {
+      final ref = _records.record('$kind/$id');
+      final previous = kind == 'annotation' ? await ref.get(txn) : null;
+      final stamp = hlc.now();
+      final r = SyncRecord(
+          kind: kind, id: id, docId: docId, hlc: stamp,
+          data: kind == 'annotation'
+              ? {
+                  ...data,
+                  // Creation order survives recolouring, sync and undo/redo.
+                  // Older annotations use their last known HLC.
+                  'createdHlc': (previous?['data'] as Map?)?['createdHlc'] ??
+                      data['createdHlc'] ?? previous?['hlc'] ?? stamp,
+                }
+              : data,
+          dirty: true);
+      await ref.put(txn, r.toDb());
+      return r;
+    });
     onLocalChange?.call();
     return r;
   }
@@ -75,7 +92,20 @@ class LocalStore {
   }
 
   Future<void> _tombstone(Transaction txn, String kind, String id, String docId) async {
-    final r = SyncRecord(kind: kind, id: id, docId: docId, hlc: hlc.now(), deleted: true, dirty: true);
+    final previous = kind == 'annotation'
+        ? await _records.record('$kind/$id').get(txn)
+        : null;
+    final r = SyncRecord(
+        kind: kind, id: id, docId: docId, hlc: hlc.now(),
+        deleted: true, dirty: true,
+        // Local undo/redo can restore the original stacking position. Deleted
+        // data is omitted by toWire(), so tombstones still sync as before.
+        data: previous == null
+            ? null
+            : {
+                'createdHlc': (previous['data'] as Map?)?['createdHlc'] ??
+                    previous['hlc'],
+              });
     await _records.record(r.key).put(txn, r.toDb());
   }
 
@@ -98,7 +128,17 @@ class LocalStore {
         Filter.equals('deleted', false),
       ])))
       .onSnapshots(_db)
-      .map((s) => s.map((e) => SyncRecord.fromDb(e.value)).toList());
+      .map((s) {
+        final records = s.map((e) => SyncRecord.fromDb(e.value)).toList();
+        // Paint oldest first; hit testing reverses this same order. Never use
+        // random record IDs or arrival order to decide which stroke is on top.
+        records.sort((a, b) {
+          final order = ((a.data['createdHlc'] as String?) ?? a.hlc)
+              .compareTo((b.data['createdHlc'] as String?) ?? b.hlc);
+          return order != 0 ? order : a.id.compareTo(b.id);
+        });
+        return records;
+      });
 
   /// Reading positions of all documents (kind `readstate`, id = document id).
   Stream<List<SyncRecord>> watchReadStates() => _records
