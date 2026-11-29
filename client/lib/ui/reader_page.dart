@@ -9,6 +9,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../annotations.dart';
 import '../sync/record.dart';
 import '../sync/sync_engine.dart';
+import '../sync/pdf_source.dart';
 import '../undo.dart';
 import 'annotation_layer.dart';
 import 'annotation_style_controls.dart';
@@ -16,6 +17,7 @@ import 'annotations_panel.dart';
 import 'app_theme.dart';
 import 'input_policy.dart';
 import 'reading_mode.dart';
+import 'reader_rendering.dart';
 import 'responsive_pdf_sizing.dart';
 import 'scroll_feel.dart';
 import 'text_highlight.dart';
@@ -29,7 +31,7 @@ class ReaderPage extends StatefulWidget {
   State<ReaderPage> createState() => _ReaderPageState();
 }
 
-class _ReaderPageState extends State<ReaderPage> {
+class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   Iterable<Color> get palette => [
         ...annotationPalette.values,
         if (_customColor != null) _customColor!,
@@ -37,7 +39,10 @@ class _ReaderPageState extends State<ReaderPage> {
   Color? _customColor;
   double _inkWidth = .003;
 
-  Uint8List? _bytes;
+  PdfSource? _source;
+  PdfDocumentRef? _documentRef;
+  final _imageBudget = PdfImageCacheBudget(maximumBytes: readerImageBudgetBytes);
+  bool _viewerVisible = true;
   double _progress = 0;
   Object? _error;
   Tool _tool = Tool.pan;
@@ -341,6 +346,7 @@ class _ReaderPageState extends State<ReaderPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Live query: annotations made on another device appear here within ~1 s
     // (server poke -> delta sync -> local DB -> this stream).
     _input.addListener(_onInputChanged);
@@ -377,10 +383,21 @@ class _ReaderPageState extends State<ReaderPage> {
       if (width != null && penWidths.containsValue(width.toDouble())) {
         _inkWidth = width.toDouble();
       }
-      final bytes = await widget.engine.loadPdf(
+      final source = await widget.engine.openPdf(
           widget.doc.data['sha256'] as String,
           onProgress: (p) => mounted ? setState(() => _progress = p) : null);
-      if (mounted) setState(() => _bytes = bytes);
+      if (!mounted) {
+        source.release();
+        return;
+      }
+      setState(() {
+        _source = source;
+        _documentRef = source.path != null
+            ? PdfDocumentRefFile(source.path!, useProgressiveLoading: true)
+            : PdfDocumentRefData(source.bytes!,
+                sourceName: widget.doc.data['sha256'] as String,
+                useProgressiveLoading: true);
+      });
     } catch (e) {
       if (mounted) setState(() => _error = e);
     }
@@ -388,6 +405,9 @@ class _ReaderPageState extends State<ReaderPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _source?.release();
+    _imageBudget.dispose();
     _sub?.cancel();
     _pageSave?.cancel();
     _anns.dispose();
@@ -400,6 +420,29 @@ class _ReaderPageState extends State<ReaderPage> {
     _page.dispose();
     if (!_chrome) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    // Release unpinned images/text and cancel speculative work. The viewer
+    // keeps visible content available, then refills its cache as needed.
+    if (_controller.isReady) _controller.releaseCachedResources();
+    _imageBudget.clear();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached;
+    // Paused apps may not get another frame, so don't wait for the params
+    // rebuild to cancel renders and release images.
+    if (!visible && _controller.isReady) {
+      _controller.releaseCachedResources(keepVisible: false);
+    }
+    if (mounted && visible != _viewerVisible) {
+      setState(() => _viewerVisible = visible);
+    }
   }
 
   void _onPageChanged(int? page) {
@@ -539,7 +582,7 @@ class _ReaderPageState extends State<ReaderPage> {
           tooltip: 'Annotations',
           isSelected: expanded && _annotationsVisible,
           icon: const Icon(Icons.notes_outlined),
-          onPressed: _bytes == null ? null : () => _showAnnotations(expanded),
+          onPressed: _source == null ? null : () => _showAnnotations(expanded),
         ),
         const SizedBox(width: 8),
       ],
@@ -562,7 +605,7 @@ class _ReaderPageState extends State<ReaderPage> {
                   child: const Text('Try again')),
             ]),
           ))
-        : _bytes == null
+        : _source == null
             ? Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                 SizedBox(
@@ -572,11 +615,19 @@ class _ReaderPageState extends State<ReaderPage> {
                 const SizedBox(height: 12),
                 const Text('Downloading…'),
               ]))
-            : PdfViewer.data(
-                _bytes!,
-                sourceName: widget.doc.data['sha256'] as String,
+            : PdfViewer(
+                _documentRef!,
+                initialPageNumber: _initialPage ?? 1,
                 controller: _controller,
                 params: PdfViewerParams(
+                  isVisible: _viewerVisible,
+                  imageCacheBudget: _imageBudget,
+                  maxImageBytesCachedOnMemory: readerImageBudgetBytes,
+                  getPageRenderingScale: readerPreviewScale,
+                  behaviorControlParams: const PdfViewerBehaviorControlParams(
+                    loadPageDimensionsOnDemand: true,
+                    enableLowResolutionPagePreview: true,
+                  ),
                   keyHandlerParams: PdfViewerKeyHandlerParams(
                     focusNode: _viewerFocus,
                     canRequestFocus: !_noteDialogOpen,
@@ -613,16 +664,10 @@ class _ReaderPageState extends State<ReaderPage> {
                   interactionEndFrictionCoefficient: kFlingDrag,
                   verticalCacheExtent: kCacheExtent,
                   horizontalCacheExtent: kCacheExtent,
-                  // Render whole pages in one pass up to 4x (≈288 dpi) instead of
-                  // pdfrx's 200 dpi. Above the threshold pdfrx re-renders a sharp
-                  // image of just the visible area after every scroll and uploads it
-                  // to the GPU – at fit-width (3.1–3.7x on a laptop or the tablet)
-                  // that was the main cause of scroll jank. One full image per page is
-                  // cached and simply moved instead. See docs/performance.md.
+                  // Small whole-page previews appear while the visible region
+                  // sharpens. The shared budget bounds render working buffers
+                  // as well as retained images. See docs/performance.md.
                   sizeDelegateProvider: const ResponsivePdfSizing(),
-                  // Room for ~10 such pages (~21 MB each) so scrolling back and
-                  // forth doesn't evict and re-render them.
-                  maxImageBytesCachedOnMemory: 256 * 1024 * 1024,
                   // No blurred drop shadow: pdfrx paints it under every page in the
                   // cache extent on every frame (blur mask filter). See docs/performance.md.
                   pageDropShadow: null,
@@ -690,7 +735,7 @@ class _ReaderPageState extends State<ReaderPage> {
     final dur = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 220);
-    final ready = _bytes != null && _error == null;
+    final ready = _source != null && _error == null;
     return CallbackShortcuts(
         bindings: _shortcuts,
         child: Focus(

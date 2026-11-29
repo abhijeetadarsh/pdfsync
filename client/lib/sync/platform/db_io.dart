@@ -11,14 +11,18 @@ Future<Database> openDb(String name) async {
 
 /// Content-addressed PDF cache on disk: `support/blobs/SHA256.pdf`
 class BlobCache {
-  BlobCache({this.namespace = 'blobs', this.extension = 'pdf'});
+  BlobCache({this.namespace = 'blobs', this.extension = 'pdf', this.directoryPath});
   final String namespace;
   final String extension;
+  /// Optional storage root for isolated tests and benchmarks.
+  final String? directoryPath;
   Directory? _dir;
 
   Future<Directory> _root() async {
     if (_dir != null) return _dir!;
-    final base = await getApplicationSupportDirectory();
+    final base = directoryPath == null
+        ? await getApplicationSupportDirectory()
+        : Directory(directoryPath!);
     _dir = await Directory('${base.path}/$namespace').create(recursive: true);
     return _dir!;
   }
@@ -27,16 +31,43 @@ class BlobCache {
 
   Future<bool> has(String sha) async => (await _file(sha)).exists();
 
+  /// Allows PDFium to read cached files without a full Dart byte buffer.
+  Future<String?> getFilePath(String sha) async {
+    final file = await _file(sha);
+    return await file.exists() ? file.path : null;
+  }
+
   Future<Uint8List?> get(String sha) async {
     final f = await _file(sha);
     return await f.exists() ? f.readAsBytes() : null;
   }
 
-  Future<void> put(String sha, Uint8List bytes) async {
+  Future<void> put(String sha, Uint8List bytes) =>
+      putStream(sha, Stream.value(bytes));
+
+  /// Commit only complete downloads, keeping the previous file on failure.
+  Future<void> putStream(String sha, Stream<List<int>> chunks) async {
     final f = await _file(sha);
-    final tmp = File('${f.path}.part');
-    await tmp.writeAsBytes(bytes, flush: true);
-    await tmp.rename(f.path); // atomic: never a half-written PDF in the cache
+    final temporary = await f.parent.createTemp('.download-');
+    final tmp = File('${temporary.path}/blob');
+    final sink = tmp.openWrite();
+    var closed = false;
+    try {
+      await sink.addStream(chunks);
+      await sink.flush();
+      await sink.close();
+      closed = true;
+      await tmp.rename(f.path);
+    } finally {
+      // A failed addStream can already have closed the sink. Preserve that
+      // original error and always remove partial downloads.
+      if (!closed) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      await temporary.delete(recursive: true);
+    }
   }
 
   Future<void> remove(String sha) async {

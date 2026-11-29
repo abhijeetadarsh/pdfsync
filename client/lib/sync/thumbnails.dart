@@ -11,7 +11,7 @@ import 'platform/db_io.dart' if (dart.library.js_interop) 'platform/db_web.dart'
 
 /// A small PNG preview, independent of the PDF's offline availability.
 Future<Uint8List?> renderThumbnail(Uint8List bytes) async {
-  final doc = await PdfDocument.openData(bytes);
+  final doc = await PdfDocument.openData(bytes, useProgressiveLoading: true);
   try {
     return await renderDocumentThumbnail(doc);
   } finally {
@@ -121,10 +121,24 @@ class ThumbnailService {
   }
 
   Future<Uint8List?> _generate(String sha) async {
-    final pdf = await pdfs.get(sha); // Never download a PDF for its thumbnail.
-    if (pdf == null || _disposed) return null;
     try {
-      final image = await render(pdf);
+      if (_disposed) return null;
+      Uint8List? image;
+      // Default native rendering reads just the cached file, and measures only
+      // page 1. A missing cover must not allocate a second whole-PDF buffer.
+      final path = render == renderThumbnail ? await pdfs.getFilePath(sha) : null;
+      if (path != null) {
+        final doc = await PdfDocument.openFile(path, useProgressiveLoading: true);
+        try {
+          image = await renderDocumentThumbnail(doc);
+        } finally {
+          await doc.dispose();
+        }
+      } else {
+        final pdf = await pdfs.get(sha); // Never download for a thumbnail.
+        if (pdf == null || _disposed) return null;
+        image = await render(pdf);
+      }
       if (image == null || _disposed) return null;
       await saveGenerated(sha, image);
       return image;

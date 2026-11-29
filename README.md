@@ -104,3 +104,8 @@ Record kinds: `document`, `annotation`, `readstate`, `folder` (reserved for fold
 **Web:** the Web workflow tests and builds pull requests, then deploys the Flutter
 client to GitHub Pages on pushes to `main` once Pages is enabled. The Go backend
 stays on your own HTTPS server. See [web hosting setup](docs/ci-cd.md#web-client-on-github-pages).
+
+**Reader performance:** native readers open cached PDFs directly from disk and
+stream new downloads into the cache. Page dimensions load on demand, with small
+previews and sharper visible regions under a bounded image budget. See
+[performance measurements and trade-offs](docs/performance.md).
